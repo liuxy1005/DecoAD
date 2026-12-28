@@ -1,5 +1,3 @@
-from datetime import datetime
-
 from torch.utils.data import DataLoader
 
 import torch.optim as optim
@@ -38,7 +36,7 @@ parser = init_parser()
 # 解析参数
 args = parser.parse_args()
 
-def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,datasets=None, dataset_a=None, dataset_t=None, loaders=None, loader_a=None, loader_t=None,batchsize = args.opbs):
+def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,datasets=None, dataset_a=None, dataset_t=None, loaders=None, loader_a=None, loader_t=None,batchsize = args.opbs, checkpoint_id=None, evaluate=False):
 
     if lr == 0:
         lr = args.lr2
@@ -47,7 +45,6 @@ def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,data
     name = f'{args.supervise}|{args.dataset}'
     checkpoints = f'{args.WSVAD}/stage{flag1}/ckpt/{name}/model' + '{:.5f}.pkl'.format(
         auc_1)
-    max_auc = 0.
     loader_args = {'batch_size': 256, 'num_workers': 0, 'pin_memory': False}
     device = torch.device("cuda:0")  # 将 torch.Tensor 分配到的设备的对象
     # return datasets, dataset_a,dataset_t, loaders, loader_a, loader_t
@@ -70,25 +67,7 @@ def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,data
     for param in model.parameters():
         param.requires_grad = True
 
-    if not os.path.exists(f'{args.WSVAD}stage2/ckpt'):
-        os.makedirs(f'{args.WSVAD}stage2/ckpt')
-
-    # 获取当前日期和时间
-    current_time = datetime.now().strftime('%Y-%m-%d|%H:%M')
-
-    # 创建文件夹
-    folder_name = current_time
-
-    if not os.path.exists(f'{args.WSVAD}stage2/ckpt/data'):
-        os.makedirs(f'{args.WSVAD}stage2/ckpt/data')
-
-    os.makedirs(f'{args.WSVAD}stage2/ckpt/data/{args.supervise}|{args.dataset}|{folder_name}', exist_ok=True)
-
-
-    if not os.path.exists(f'{args.WSVAD}stage2/ckpt/{name}'):
-        os.makedirs(f'{args.WSVAD}stage2/ckpt/{name}')
-    folder_name = f'{args.supervise}|{args.dataset}|{folder_name}'
-    print(f"文件夹已创建: {folder_name}")
+    os.makedirs(f'{args.WSVAD}stage2/ckpt/{name}', exist_ok=True)
 
     optimizer = optim.Adam(model.parameters(),
                             lr=lr, weight_decay=weight_decay)
@@ -96,6 +75,8 @@ def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,data
 
     if epochs == 0:
         epochs = args.max_epoch
+    if epochs < 1:
+        raise ValueError("Expected a positive epoch count")
     for epoch in range(epochs):
         aa = 0
         nn = 0
@@ -174,29 +155,19 @@ def main2(epochs = 0,auc_1 = 0.,flag1=0, lr=0.000005, weight_decay=0.000005,data
         optimizer.step()
         scheduler.step()
         train(loaders,model, optimizer, device,criterion)
-        roc,pr = test(loader_t, model,  device)
 
-        torch.save(model.state_dict(),
-                   f'{args.WSVAD}stage2/ckpt/data/{folder_name}/'+'{:.5f}'.format(roc)+'_'+'{:.5f}.pkl'.format(pr))
+    checkpoint_id = epochs if checkpoint_id is None else checkpoint_id
+    path = f'{args.WSVAD}stage2/ckpt/{name}/model{checkpoint_id:.5f}.pkl'
+    torch.save(model.state_dict(), path)
+    print(f'Saved checkpoint: {path}')
+    if evaluate:
+        test(loader_t, model, device)
+    return checkpoint_id, 2
 
-        auc = roc
-        if auc>max_auc:
-            torch.save(model.state_dict(), f'{args.WSVAD}stage2/ckpt/{name}/' + 'model' + '{:.5f}.pkl'.format(auc))
-            if epoch % 1 == 0 and not epoch == 0:
-                torch.save(model.state_dict(), f'{args.WSVAD}stage2/ckpt/data/{folder_name}/' + 'model' + '{:.5f}.pkl'.format(auc))
-            max_auc = auc
-        print('Epoch {0}/{1}: auc:{2}\tmax_auc:{3}\n'.format(epoch, epochs, auc,max_auc))
-
-    if max_auc>auc_1:
-        flag = 2
-    else:
-        max_auc = auc_1
-        flag = flag1
-    return round(max_auc, 5),flag
 
 if __name__ == '__main__':
-    auc_1 = 0.75930
-    flag1 = 2
+    auc_1 = args.max_epoch
+    flag1 = 1
     pose_num, dataset_input, loader_input = get_cluster(auc_1, flag1)
     if args.dataset == 'UFSR':
         scene_num = get_scene_cluster(40)
@@ -208,5 +179,5 @@ if __name__ == '__main__':
         init_anything(scene=400, pose=pose_num)
         cluster_test(auc_1, flag1, dataset_input, loader_input)
     print('以上运行结束，没有报错！')
-    main2(auc_1=auc_1,flag1=flag1)
+    main2(auc_1=auc_1,flag1=flag1, evaluate=True)
 
