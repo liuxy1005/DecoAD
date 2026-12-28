@@ -18,13 +18,11 @@ parser = init_parser()
 args = parser.parse_args()
 
 if __name__ == '__main__':
-    auc_1 =  0
-    flag1 = 0
-    auc_2 = auc_1
-    flag2 = flag1
+    stage2_id = 0
+    flag2 = 0
     initial_epochs_1 = 30
     initial_epochs_2 = 15
-    init_max_auc = auc_2
+    rounds = 100
 
     initial_lr1 = 5e-3
     initial_weight_decay1 = 5e-5
@@ -32,13 +30,10 @@ if __name__ == '__main__':
     initial_weight_decay2 = 5e-8
 
     _, _, _, train_nloader, train_aloader, test_loader = gen_fusion_dataset_dataloader()
-    datasets, dataset_a, dataset_t, loaders, loader_a, loader_t = None,None,None,None,None,None
-    for i in range(100):
+    for i in range(rounds):
         epochs_1 = int(initial_epochs_1)
         epochs_2 = initial_epochs_2
         print(f"=====第{i + 1}次训练=====")
-        with open('./auc.txt', 'a+') as file:
-            file.write(f"=====第{i + 1}次训练=====\n")
         if i%2 == 0 and i != 0:
             initial_lr1 = initial_lr1 * 0.5
             initial_weight_decay1 = initial_weight_decay1 * 0.5
@@ -49,29 +44,26 @@ if __name__ == '__main__':
             initial_weight_decay1 = initial_weight_decay1 * 0.2
             initial_lr2 = initial_lr2 * 0.2
             initial_weight_decay2 = initial_weight_decay2 * 0.2
-        auc_1, flag1 = main(epochs=epochs_1, auc_2=auc_2, flag2=flag2, lr=initial_lr1, weight_decay=initial_weight_decay1,train_nloader=train_nloader, train_aloader=train_aloader, test_loader=test_loader)
-        print(f'auc_1:{auc_1}')
-        with open('./auc.txt', 'a+') as file:
-            file.write(f'auc_1:{auc_1}\tinitial_lr1:{initial_lr1}\tinitial_weight_decay1:{initial_weight_decay1}\n')
-        if auc_1 != init_max_auc or i == 0:
-            init_max_auc = auc_1
-            pose_num,dataset_input,loader_input = get_cluster(auc_1, flag1)
-            if args.dataset == 'UFSR':
-                scene_num = get_scene_cluster(40)
-                clean_all()
-                init_anything(scene=40, pose=pose_num)
-                cluster_all_test(auc_1, flag1,dataset_input,loader_input)
-            else:
-                clean_all()
-                init_anything(scene=400, pose=pose_num)
-                cluster_test(auc_1, flag1,dataset_input,loader_input )
-            datasets, dataset_a, dataset_t, loaders, loader_a, loader_t = gen_fusion_dataset_dataloader_2(
-                auc_1=auc_1,
-                flag1=flag1)
-        auc_2, flag2 = main2(epochs=epochs_2, auc_1=auc_1, flag1=flag1, lr=initial_lr2, weight_decay=initial_weight_decay2,datasets=datasets, dataset_a=dataset_a, dataset_t=dataset_t, loaders=loaders, loader_a=loader_a, loader_t=loader_t)
-
-        print(f'auc_2:{auc_2}')
-        with open('./auc.txt', 'a+') as file:
-            file.write(f'auc_2:{auc_2}\tinitial_lr2:{initial_lr2}\tinitial_weight_decay2:{initial_weight_decay2}\n')
-
-
+        stage1_id, flag1 = main(
+            epochs=epochs_1, auc_2=stage2_id, flag2=flag2,
+            lr=initial_lr1, weight_decay=initial_weight_decay1,
+            train_nloader=train_nloader, train_aloader=train_aloader, test_loader=test_loader,
+            checkpoint_id=stage2_id + epochs_1)
+        pose_num, dataset_input, loader_input = get_cluster(stage1_id, flag1)
+        if args.dataset == 'UFSR':
+            get_scene_cluster(40)
+            clean_all()
+            init_anything(scene=40, pose=pose_num)
+            cluster_all_test(stage1_id, flag1, dataset_input, loader_input)
+        else:
+            clean_all()
+            init_anything(scene=400, pose=pose_num)
+            cluster_test(stage1_id, flag1, dataset_input, loader_input)
+        datasets, dataset_a, dataset_t, loaders, loader_a, loader_t = gen_fusion_dataset_dataloader_2(
+            auc_1=stage1_id, flag1=flag1)
+        stage2_id, flag2 = main2(
+            epochs=epochs_2, auc_1=stage1_id, flag1=flag1,
+            lr=initial_lr2, weight_decay=initial_weight_decay2,
+            datasets=datasets, dataset_a=dataset_a, dataset_t=dataset_t,
+            loaders=loaders, loader_a=loader_a, loader_t=loader_t,
+            checkpoint_id=stage1_id + epochs_2, evaluate=(i == rounds - 1))
