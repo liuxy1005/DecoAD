@@ -116,18 +116,28 @@ def smooth_scores(scores, window_size=12):
 
 
 def test(dataloader, model, device, sl=24, threshold=0.5 ,window_size=156):
-    true_num = 0
-    n_num = 0
+    if not 1 <= sl <= 24:
+        raise ValueError("sl must be between 1 and 24")
     gt_dir = f'{args.data_dir}{args.dataset}/gt/'
     old_mate_data = ''
     old_scene = 0
     num = 0
     gt_zip = []
     pre_zip = []
+
+    def append_video(gt, scores):
+        raw = scores.detach().cpu().numpy()
+        if sl < 24:
+            nonzero = np.flatnonzero(raw)
+            if nonzero.size:
+                last = nonzero[-1]
+                raw[last + 1:last + 1 + 24 - sl] = raw[last]
+        gt_zip.append(np.asarray(gt).reshape(-1))
+        pre_zip.append(smooth_scores(raw, window_size))
+
     with torch.no_grad():
         model.eval()
 
-        pred = torch.zeros(0)
         with tqdm(total=len(dataloader)) as pbar:
             for pose_np, mate, scene_np, _, path_data in dataloader:
                 pose_input = torch.stack(
@@ -148,34 +158,11 @@ def test(dataloader, model, device, sl=24, threshold=0.5 ,window_size=156):
 
                     # mate_p:[10, 'abnormal__1', 1, 0]   场景编号、信息、人物编号、起始帧
                     abn, note = split_str(mate_p[1][i])
-                    frame_start = mate_p[3][i]
-                    person = mate_p[2][i]
+                    frame_start = int(mate_p[3][i])
                     mate_data = mate_p[1][i]
                     if old_mate_data != mate_data or old_scene != int(mate_p[0][i]):
-                        # 检测异常
-                        if num != 0:
-                            count_zeros = 0
-                            tp = 0
-                            # 从数组的最后一个元素开始往前遍历
-                            for ii in range(len(gt_tmp) - 1, -1, -1):
-                                if gt_tmp[ii] == 0:
-                                    count_zeros += 1
-                                else:
-                                    tp = gt_tmp[ii]
-                                    for jj in range(24 - sl):
-                                        gt_tmp[jj + ii + 1] = tp
-                                    break
-                            gt_zip = np.concatenate((gt_zip, gt_array))
-                            gt_tmp = smooth_scores(gt_tmp.cpu(),window_size)
-                            # print(f'old_mate_data:{old_mate_data}\told_scene:{old_scene}')
-                            # if (old_mate_data.split('_')[-1] in ['1', '2', '3', '7', '6', '11', '12', '13', '14', '18', '19', '20']) and old_scene == 235:
-                            #     print(gt_tmp)
-                            #     if not isinstance(gt_tmp, np.ndarray):
-                            #         gt_tmp = np.array(gt_tmp)  # 转换为 NumPy 数组
-                            #
-                            #     # 保存到 .npy 文件
-                            #     np.save(f"nwpuc_235_{old_mate_data.split('_')[-1]}.npy", gt_tmp)
-                            pre_zip = np.concatenate((pre_zip, np.array(gt_tmp)))
+                        if num:
+                            append_video(gt_array, gt_tmp)
 
                         if args.dataset == 'UBnormal':
                             gt_name = f'{abn}_scene_{mate_p[0][i]}_scenario{note}_tracks.txt'
@@ -187,22 +174,21 @@ def test(dataloader, model, device, sl=24, threshold=0.5 ,window_size=156):
                         old_mate_data = mate_data
                         old_scene = int(mate_p[0][i])
 
-                    # 更新 gt_tmp 张量
-                    else:
-                        if num > frame_start:
-                            # 确保 start 和 end 不超出边界
-                            start_update_pos = max(0, frame_start)
-                            end_update_pos = min(frame_start + sl, num)
-
-                            # 确保 condition 和 logits 的形状匹配
-                            logits_slice = logits[:end_update_pos - start_update_pos]
-                            gt_slice = gt_tmp[frame_start:end_update_pos]
-
-                            # 创建布尔条件张量，并更新 gt_tmp
-                            condition = logits_slice > gt_slice
-                            gt_tmp[frame_start:end_update_pos] = torch.where(condition, logits_slice, gt_slice)
+                    start = max(0, frame_start)
+                    end = min(frame_start + sl, num)
+                    if start < end:
+                        values = logits.reshape(-1)
+                        if values.numel() != 1:
+                            values = values[start - frame_start:end - frame_start]
+                        gt_tmp[start:end] = torch.maximum(gt_tmp[start:end], values)
                 pbar.update(1)
 
+    if num:
+        append_video(gt_array, gt_tmp)
+    if not gt_zip:
+        raise ValueError("No test videos to evaluate")
+    gt_zip = np.concatenate(gt_zip)
+    pre_zip = np.concatenate(pre_zip)
     auc = roc_auc_score(gt_zip, pre_zip)
     ap = average_precision_score(gt_zip, pre_zip)
 
@@ -212,8 +198,7 @@ def test(dataloader, model, device, sl=24, threshold=0.5 ,window_size=156):
 
 
 
-def to_test(checkpoints = ''):
-    max_auc = 0.
+def to_test(checkpoints='', window_size=156):
     device = torch.device("cuda:0")  # 将 torch.Tensor 分配到的设备的对象
     _, _, _, train_nloader, train_aloader, test_loader = gen_fusion_dataset_dataloader()
 
@@ -228,15 +213,10 @@ def to_test(checkpoints = ''):
 
     model.load_state_dict(checkpoint)
 
-    for param in model.parameters():
-        param.requires_grad = True
-
-    for i in range (100):
-        roc, pr = test(test_loader, model, device,window_size=6*(i+1))
-
-        print(f'roc:{roc}\tpr:{pr}\twindows:{6*(i+1)}')
-
+    return test(test_loader, model, device, window_size=window_size)
 
 
 if __name__ == '__main__':
-    to_test('')
+    name = f'{args.supervise}|{args.dataset}'
+    path = f'{args.WSVAD}stage1/ckpt/{name}/model{args.max_epoch:.5f}.pkl'
+    to_test(os.environ.get('DECOAD_CHECKPOINT', path))
